@@ -1,0 +1,161 @@
+services:
+  # Redis - Message Broker and Result Storage
+  redis:
+    image: redis:7-alpine
+    container_name: gender-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - gender-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # API Gateway - FastAPI Orchestrator
+  api-gateway:
+    build:
+      context: ./services/api-gateway
+      dockerfile: Dockerfile
+    container_name: gender-api-gateway
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./shared/volumes/images:/app/shared/images
+      - ./shared/volumes/models:/app/shared/models
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - MODEL_SERVER_URL=http://model-server:8501/v1/models/gender_model:predict
+    networks:
+      - gender-network
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://0.0.0.0:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Celery Worker - Asynchronous Image Processing
+  worker:
+    build:
+      context: ./services/worker
+      dockerfile: Dockerfile
+    volumes:
+      - ./shared/volumes/images:/app/shared/images
+      - ./shared/volumes/models:/app/shared/models
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - MODEL_SERVER_URL=http://model-server:8501/v1/models/gender_model:predict
+    networks:
+      - gender-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      model-server:
+        condition: service_started
+    restart: unless-stopped
+    deploy:
+      replicas: 2
+
+  # TensorFlow Serving - Model Server
+  model-server:
+    image: tensorflow/serving:2.11.0
+    container_name: gender-model-server
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./shared/volumes/models/gender_model:/models/gender_model
+    environment:
+      - MODEL_NAME=gender_model
+      - MODEL_BASE_PATH=/models/gender_model
+    command:
+      - --model_config_file=/models/gender_model/models.config
+      - --rest_api_port=8501
+      - --port=8500
+    networks:
+      - gender-network
+    restart: unless-stopped
+    # healthcheck:
+    #   test: ["CMD", "curl", "-f", "http://0.0.0.0:8501/v1/models/gender_model"]
+    #   interval: 30s
+    #   timeout: 10s
+    #   retries: 3
+
+  # Frontend - Streamlit UI
+  frontend:
+    build:
+      context: ./services/frontend
+      dockerfile: Dockerfile
+    container_name: gender-frontend
+    ports:
+      - "8502:8501"
+    volumes:
+      - ./shared/volumes/images:/app/shared/images
+    environment:
+      - API_BASE_URL=http://api-gateway:8000
+    networks:
+      - gender-network
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://0.0.0.0:8501/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Celery Flower - Task Monitoring (Optional)
+  flower:
+    image: mher/flower:1.2
+    container_name: gender-flower
+    ports:
+      - "5555:5555"
+    environment:
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - FLOWER_PORT=5555
+    networks:
+      - gender-network
+    depends_on:
+      - redis
+      - worker
+    restart: unless-stopped
+    profiles:
+      - monitoring
+
+# Networks
+networks:
+  gender-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+# Volumes
+volumes:
+  redis_data:
+    driver: local
+  images_volume:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./shared/volumes/images
+  models_volume:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./shared/volumes/models

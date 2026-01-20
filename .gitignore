@@ -1,0 +1,9 @@
+config/*
+model/saved_model/*
+shared/volumes/images/*
+shared/volumes/models/*
+
+!config/.gitkeep
+!model/saved_model/.gitkeep
+!shared/volumes/images/.gitkeep
+!shared/volumes/models/.gitkeep
